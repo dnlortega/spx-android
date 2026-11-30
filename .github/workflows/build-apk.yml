@@ -72,7 +72,7 @@ jobs:
           SPX_KEY_PASSWORD: ${{ secrets.SPX_KEY_PASSWORD }}
         run: gradle assembleGithubRelease
 
-      - name: Preparar APK e metadados de atualização
+      - name: Preparar APKs por ABI e metadados de atualização
         id: prep
         run: |
           VERSION=$(grep "versionName" app/build.gradle | head -n1 | sed -E "s/.*'([^']+)'.*/\1/")
@@ -81,66 +81,124 @@ jobs:
             echo "Versão inválida em app/build.gradle" >&2
             exit 1
           fi
+
+          APK_DIR="app/build/outputs/apk/github/release"
           APK_NAME="SPX-Route-OS-v${VERSION}.apk"
-          APK_PATH="app/build/outputs/apk/github/release/app-github-release.apk"
-          BADGING=$("$ANDROID_HOME/build-tools/36.0.0/aapt2" dump badging "$APK_PATH")
-          if ! printf '%s\n' "$BADGING" | grep -q "package: name='io.github.dnlortega.spxandroid'"; then
-            echo "Pacote do APK GitHub incorreto" >&2
-            exit 1
-          fi
-          if ! printf '%s\n' "$BADGING" | grep -q "versionCode='${VERSION_CODE}'"; then
-            echo "versionCode do APK GitHub incorreto" >&2
-            exit 1
-          fi
-          PERMISSIONS=$("$ANDROID_HOME/build-tools/36.0.0/aapt2" dump permissions "$APK_PATH")
-          for PERMISSION in REQUEST_INSTALL_PACKAGES REQUEST_DELETE_PACKAGES; do
-            if ! printf '%s\n' "$PERMISSIONS" | grep -q "android.permission.${PERMISSION}"; then
-              echo "Permissão obrigatória ausente no APK GitHub: ${PERMISSION}" >&2
+          AAPT2="$ANDROID_HOME/build-tools/36.0.0/aapt2"
+          APKSIGNER="$ANDROID_HOME/build-tools/36.0.0/apksigner"
+          mkdir -p release-assets
+          : > release-assets/apk-files.tsv
+          EXPECTED_SIGNER=""
+
+          for ABI in universal armeabi-v7a arm64-v8a x86 x86_64; do
+            if [ "$ABI" = "universal" ]; then
+              SOURCE_APK="$APK_DIR/app-github-universal-release.apk"
+              DEST_NAME="$APK_NAME"
+            else
+              SOURCE_APK="$APK_DIR/app-github-${ABI}-release.apk"
+              DEST_NAME="SPX-Route-OS-v${VERSION}-${ABI}.apk"
+            fi
+            if [ ! -f "$SOURCE_APK" ]; then
+              echo "APK esperado não encontrado: $SOURCE_APK" >&2
               exit 1
             fi
+
+            BADGING=$("$AAPT2" dump badging "$SOURCE_APK")
+            if ! printf '%s\n' "$BADGING" | grep -q "package: name='io.github.dnlortega.spxandroid'"; then
+              echo "Pacote do APK GitHub incorreto: $ABI" >&2
+              exit 1
+            fi
+            if ! printf '%s\n' "$BADGING" | grep -q "versionCode='${VERSION_CODE}'"; then
+              echo "versionCode do APK GitHub incorreto: $ABI" >&2
+              exit 1
+            fi
+            PERMISSIONS=$("$AAPT2" dump permissions "$SOURCE_APK")
+            for PERMISSION in REQUEST_INSTALL_PACKAGES REQUEST_DELETE_PACKAGES; do
+              if ! printf '%s\n' "$PERMISSIONS" | grep -q "android.permission.${PERMISSION}"; then
+                echo "Permissão obrigatória ausente no APK GitHub ($ABI): ${PERMISSION}" >&2
+                exit 1
+              fi
+            done
+            if [ "$ABI" != "universal" ]; then
+              FOUND_ABIS=$(unzip -Z1 "$SOURCE_APK" | sed -n 's#^lib/\([^/]*\)/.*#\1#p' | sort -u | tr '\n' ' ')
+              if [ "$FOUND_ABIS" != "${ABI} " ]; then
+                echo "ABI incorreta no APK ${ABI}: ${FOUND_ABIS}" >&2
+                exit 1
+              fi
+            fi
+
+            SIGNER_SHA256=$("$APKSIGNER" verify --print-certs "$SOURCE_APK" | sed -n 's/.*certificate SHA-256 digest: //p' | head -n1 | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')
+            if ! printf '%s' "$SIGNER_SHA256" | grep -Eq '^[a-f0-9]{64}$'; then
+              echo "Não foi possível identificar o certificado de assinatura do APK ${ABI}" >&2
+              exit 1
+            fi
+            if [ "$ABI" = "universal" ]; then
+              EXPECTED_SIGNER="$SIGNER_SHA256"
+            elif [ "$SIGNER_SHA256" != "$EXPECTED_SIGNER" ]; then
+              echo "Certificados diferentes entre os APKs por ABI" >&2
+              exit 1
+            fi
+
+            cp "$SOURCE_APK" "release-assets/${DEST_NAME}"
+            printf '%s\t%s\n' "$DEST_NAME" "$SIGNER_SHA256" >> release-assets/apk-files.tsv
           done
-          mkdir -p release-assets
-          cp app/build/outputs/apk/github/release/app-github-release.apk "release-assets/${APK_NAME}"
+
           cp "release-assets/${APK_NAME}" release-assets/SPX-Route-OS.apk
-          SIGNER_SHA256=$("$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs app/build/outputs/apk/github/release/app-github-release.apk | sed -n 's/.*certificate SHA-256 digest: //p' | head -n1 | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')
-          if ! printf '%s' "$SIGNER_SHA256" | grep -Eq '^[a-f0-9]{64}$'; then
-            echo "Não foi possível identificar o certificado de assinatura do APK" >&2
-            exit 1
+          if [ -f app/build/outputs/mapping/githubRelease/mapping.txt ]; then
+            cp app/build/outputs/mapping/githubRelease/mapping.txt release-assets/mapping.txt
           fi
-          python3 - "$APK_NAME" "$VERSION" "$VERSION_CODE" "$SIGNER_SHA256" <<'PY'
+
+          python3 - "$VERSION" "$VERSION_CODE" <<'PY'
           import hashlib
           import json
           import os
           import sys
 
-          apk_name, version, version_code, signer_sha256 = sys.argv[1:]
-          apk_path = os.path.join("release-assets", apk_name)
-          digest = hashlib.sha256()
-          size = 0
-          with open(apk_path, "rb") as apk:
-              for chunk in iter(lambda: apk.read(1024 * 1024), b""):
-                  size += len(chunk)
-                  digest.update(chunk)
+          version, version_code = sys.argv[1:]
+          rows = []
+          with open("release-assets/apk-files.tsv", encoding="utf-8") as source:
+              for line in source:
+                  name, signer = line.rstrip("\n").split("\t", 1)
+                  path = os.path.join("release-assets", name)
+                  digest = hashlib.sha256()
+                  size = 0
+                  with open(path, "rb") as apk:
+                      for chunk in iter(lambda: apk.read(1024 * 1024), b""):
+                          size += len(chunk)
+                          digest.update(chunk)
+                  rows.append({
+                      "name": name,
+                      "size": size,
+                      "sha256": digest.hexdigest(),
+                      "signerSha256": signer
+                  })
+
+          universal_name = f"SPX-Route-OS-v{version}.apk"
+          universal = next(item for item in rows if item["name"] == universal_name)
+          splits = []
+          for item in rows:
+              if item["name"] == universal_name:
+                  continue
+              abi = item["name"][len(f"SPX-Route-OS-v{version}-"):-len(".apk")]
+              splits.append({"abi": abi, **item})
+
           metadata = {
               "schemaVersion": 1,
               "repository": "dnlortega/spx-android",
               "tagName": "v" + version,
               "versionName": version,
               "versionCode": int(version_code),
-              "apk": {
-                  "name": apk_name,
-                  "size": size,
-                  "sha256": digest.hexdigest(),
-                  "signerSha256": signer_sha256
-              }
+              "apk": universal,
+              "apks": splits
           }
           with open("release-assets/release-metadata.json", "w", encoding="utf-8") as output:
               json.dump(metadata, output, indent=2)
               output.write("\n")
           PY
+          rm release-assets/apk-files.tsv
           echo "VERSION=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "APK_NAME=${APK_NAME}" >> "$GITHUB_OUTPUT"
-          echo "APK e metadados preparados para versão ${VERSION}"
+          echo "APKs universal e por ABI preparados para a versão ${VERSION}"
 
       - name: Salvar artefatos do APK
         uses: actions/upload-artifact@v4
@@ -161,43 +219,36 @@ jobs:
 
             ${{ steps.signing.outputs.configured == 'true' && 'Build assinado com o keystore estável de lançamento.' || '> **Atenção:** pré-release de teste. O atualizador instala normalmente se o certificado for igual; se for diferente, oferece reinstalação guiada com perda dos dados locais.' }}
 
-            ### Novidades
-            - Versão 1.3.8 com distribuições separadas para GitHub e Google Play.
-            - O AAB do Google Play não solicita permissões para instalar ou excluir pacotes e encaminha a atualização para a Google Play.
-            - O APK do GitHub mantém o atualizador próprio com validação de SHA-256, tamanho, versão e certificado.
-            - As duas distribuições usam o mesmo applicationId e preservam as respectivas chaves estáveis para permitir atualização sem desinstalar.
-            - Atualizador consulta as Releases recentes, inclusive pré-releases, e seleciona a versão mais recente publicada.
-            - Certificado igual: instalação normal após validar SHA-256, tamanho, pacote, versão e assinatura.
-            - Certificado diferente: APK validado e copiado como arquivo independente em Downloads, seguido de desinstalação confirmada e instalação manual.
-            - A cópia em Downloads é verificada novamente antes da desinstalação e permanece disponível no Android 7 ou superior.
-            - Metadados informam o SHA-256 do certificado de assinatura; a versão instalada é lida diretamente do Android.
-            - No Android, os metadados são lidos por uma ponte nativa restrita à Release oficial, sem depender de CORS do download do GitHub.
-            - Após instalar normalmente, o botão Reiniciar agora reabre o aplicativo para carregar os novos arquivos e exibir a versão correta.
-            - Retomada do download após interrupções e mensagens claras para permissão, falha de rede e certificado ausente.
-            - O modal de reinstalação permanece aberto depois que o APK é validado, evitando que o usuário fique sem acesso à confirmação.
-            - Otimização por proximidade a partir da primeira entrega, mantendo a última entrega fixa e as prioridades.
-            - Remoção da Central da Shopee como origem fixa; use GPS, ponto de partida manual ou a primeira parada.
-            - Botões da barra de rota agora exibem texto e têm layout responsivo para celular.
-            - Um único botão Ocultar/Exibir controla os painéis opcionais e guarda a preferência no dispositivo.
-            - Reordenamento imediato da rota pelas paradas mais próximas ao escolher a primeira entrega.
-            - POD opcional, sem bloquear a conclusão da entrega por falta de comprovante.
-            - Conclusão imediata da entrega sem abrir a tela de comprovante e remoção do banner promocional do hub.
-            - Atalhos de primeira entrega deixam de aparecer depois que a primeira parada é definida.
-            - Animações leves na abertura, cartões, mapa, modais e ações, com suporte a movimento reduzido.
+            ### Otimizações
+            - APKs separados por ABI para reduzir o download em celulares e emuladores compatíveis.
+            - APK universal mantido para compatibilidade e para versões antigas do atualizador.
+            - R8 e redução de recursos ativados para diminuir código e recursos não utilizados.
+            - Fontes web carregadas sem bloquear a abertura da interface.
+            - Arquivo de desenvolvimento retirado dos assets do APK.
+
+            ### Escolha o APK
+            - `arm64-v8a`: maioria dos celulares Android de 64 bits.
+            - `armeabi-v7a`: celulares ARM de 32 bits.
+            - `x86` e `x86_64`: emuladores e dispositivos compatíveis.
+            - `${{ steps.prep.outputs.APK_NAME }}`: universal, para uso quando houver dúvida.
+
+            O atualizador do aplicativo escolhe automaticamente o APK compatível com a ABI do aparelho e usa o universal como fallback.
 
             ### Instalação
-            Requer Android 7.0 (API 24) ou superior e Android System WebView atualizado. Permita localização de alta precisão para GPS e, no Android 8 ou superior, autorize a instalação de apps desconhecidos quando solicitado.
+            Requer Android 7.0 (API 24) ou superior e Android System WebView atualizado.
 
-            1. Baixe `${{ steps.prep.outputs.APK_NAME }}` abaixo.
+            1. Baixe o APK compatível abaixo. Se não souber a ABI, use o universal.
             2. Toque no arquivo e autorize a instalação de fontes desconhecidas, se solicitado.
             3. Pelo aplicativo, certificado igual permite instalação normal após validar o APK.
             4. Com certificado diferente, o app salva o APK validado em Downloads. Confirme a desinstalação, depois abra Downloads e toque no arquivo indicado para instalar.
 
-            A desinstalação apaga os dados locais; exporte o que precisar antes. A versão 1.3.3 não contém o fluxo guiado, portanto a primeira migração para a 1.3.4 deve ser manual. Para atualizar sem desinstalar, conserve o mesmo keystore de lançamento. O verificador aceita somente Releases de `dnlortega/spx-android`.
+            A desinstalação apaga os dados locais; exporte o que precisar antes. Para atualizar sem desinstalar, conserve o mesmo keystore de lançamento. O verificador aceita somente Releases de `dnlortega/spx-android`.
           files: |
             release-assets/SPX-Route-OS.apk
             release-assets/${{ steps.prep.outputs.APK_NAME }}
+            release-assets/SPX-Route-OS-v${{ steps.prep.outputs.VERSION }}-*.apk
             release-assets/release-metadata.json
+            release-assets/mapping.txt
           draft: false
           prerelease: ${{ steps.signing.outputs.configured != 'true' }}
           generate_release_notes: true

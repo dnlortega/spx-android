@@ -4,6 +4,7 @@
     const REPOSITORY = 'dnlortega/spx-android';
     const RELEASES_API = `https://api.github.com/repos/${REPOSITORY}/releases?per_page=20`;
     const METADATA_NAME = 'release-metadata.json';
+    const SUPPORTED_APK_ABIS = new Set(['armeabi-v7a', 'arm64-v8a', 'x86', 'x86_64']);
     const MAX_APK_BYTES = 150 * 1024 * 1024;
     const CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
     const SNOOZE_INTERVAL_MS = 24 * 60 * 60 * 1000;
@@ -70,6 +71,18 @@
         return /^[a-f0-9]{64}$/.test(hash) ? hash : '';
     }
 
+    function getSupportedAbis() {
+        const bridge = global.SPXAndroid;
+        if (bridge && typeof bridge.getSupportedAbis === 'function') {
+            try {
+                return String(bridge.getSupportedAbis() || '').split(',')
+                    .map(value => value.trim().toLowerCase())
+                    .filter(value => SUPPORTED_APK_ABIS.has(value));
+            } catch (_) {}
+        }
+        return [];
+    }
+
     function isTrustedReleaseAssetUrl(value, apkOnly) {
         try {
             const url = new URL(value);
@@ -109,17 +122,19 @@
         if (!Number.isSafeInteger(metadata.versionCode) || metadata.versionCode < 1) {
             throw new Error('Código de versão do APK inválido.');
         }
-        if (!metadata.apk || metadata.apk.name !== `SPX-Route-OS-v${tag}.apk`) {
+        const assets = Array.isArray(release.assets) ? release.assets : [];
+        const apk = metadata.apk;
+        if (!apk || apk.name !== `SPX-Route-OS-v${tag}.apk`) {
             throw new Error('Arquivo APK esperado não foi informado.');
         }
-        const sha256 = normalizeSha256(metadata.apk.sha256);
-        const signerSha256 = normalizeSha256(metadata.apk.signerSha256);
-        const size = metadata.apk.size;
+        const sha256 = normalizeSha256(apk.sha256);
+        const signerSha256 = normalizeSha256(apk.signerSha256);
+        const size = apk.size;
         if (!sha256 || !Number.isSafeInteger(size) || size < 1 || size > MAX_APK_BYTES) {
             throw new Error('Tamanho ou checksum do APK inválido.');
         }
-        const asset = selectApkAsset(release, tag);
-        if (!asset || asset.name !== metadata.apk.name || !isTrustedDownloadUrl(asset.browser_download_url)) {
+        const asset = assets.find(item => item && item.name === apk.name && isTrustedDownloadUrl(item.browser_download_url));
+        if (!asset) {
             throw new Error('APK da atualização não está disponível na Release.');
         }
         if (!isTrustedReleaseAssetUrl(metadataAsset.browser_download_url, false)) {
@@ -128,7 +143,52 @@
         const assetHash = normalizeSha256(asset.digest);
         if (assetHash && assetHash !== sha256) throw new Error('Checksum divergente na Release.');
         if (Number.isSafeInteger(asset.size) && asset.size !== size) throw new Error('Tamanho divergente na Release.');
-        return { asset, versionCode: metadata.versionCode, versionName: tag, sha256, signerSha256, size };
+
+        const universal = { asset, abi: 'universal', size, sha256, signerSha256 };
+        let splitEntries = [];
+        if (metadata.apks !== undefined) {
+            if (!Array.isArray(metadata.apks)) throw new Error('Lista de APKs por ABI inválida.');
+            const seenAbis = new Set();
+            splitEntries = metadata.apks.map(entry => {
+                const abi = String(entry && entry.abi || '').trim().toLowerCase();
+                if (!SUPPORTED_APK_ABIS.has(abi) || seenAbis.has(abi)) {
+                    throw new Error('ABI do APK inválida ou duplicada.');
+                }
+                seenAbis.add(abi);
+                const expectedName = `SPX-Route-OS-v${tag}-${abi}.apk`;
+                const splitSha256 = normalizeSha256(entry && entry.sha256);
+                const splitSignerSha256 = normalizeSha256(entry && entry.signerSha256);
+                const splitSize = entry && entry.size;
+                if (!entry || entry.name !== expectedName || !splitSha256 || splitSignerSha256 !== signerSha256 ||
+                    !Number.isSafeInteger(splitSize) || splitSize < 1 || splitSize > MAX_APK_BYTES) {
+                    throw new Error('Tamanho, checksum ou certificado do APK por ABI inválido.');
+                }
+                const splitAsset = assets.find(item => item && item.name === expectedName && isTrustedDownloadUrl(item.browser_download_url));
+                if (!splitAsset) throw new Error('APK por ABI não está disponível na Release.');
+                const splitAssetHash = normalizeSha256(splitAsset.digest);
+                if (splitAssetHash && splitAssetHash !== splitSha256) throw new Error('Checksum divergente no APK por ABI.');
+                if (Number.isSafeInteger(splitAsset.size) && splitAsset.size !== splitSize) throw new Error('Tamanho divergente no APK por ABI.');
+                return { asset: splitAsset, abi, size: splitSize, sha256: splitSha256, signerSha256: splitSignerSha256 };
+            });
+        }
+
+        let selected = universal;
+        for (const abi of getSupportedAbis()) {
+            const match = splitEntries.find(entry => entry.abi === abi);
+            if (match) {
+                selected = match;
+                break;
+            }
+        }
+        return {
+            asset: selected.asset,
+            abi: selected.abi,
+            versionCode: metadata.versionCode,
+            versionName: tag,
+            sha256: selected.sha256,
+            signerSha256: selected.signerSha256,
+            size: selected.size
+        };
     }
 
     async function fetchWithTimeout(url, options, timeoutMs) {
@@ -708,6 +768,7 @@
         isNewerVersion,
         isTrustedDownloadUrl,
         selectApkAsset,
+        getSupportedAbis,
         validateReleaseMetadata,
         resolveCandidate,
         findLatestCompatibleCandidate

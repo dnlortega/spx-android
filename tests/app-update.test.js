@@ -99,6 +99,24 @@ function metadata(version = '1.3.0', versionCode = 8) {
     };
 }
 
+function releaseWithAbiApks(version = '1.3.0') {
+    const data = release(version);
+    const releaseMetadata = metadata(version, 9);
+    releaseMetadata.apks = ['arm64-v8a', 'armeabi-v7a'].map((abi, index) => {
+        const name = `SPX-Route-OS-v${version}-${abi}.apk`;
+        const size = 1024 + index * 512;
+        const sha256 = (index === 0 ? 'd' : 'e').repeat(64);
+        data.assets.push({
+            name,
+            browser_download_url: `https://github.com/dnlortega/spx-android/releases/download/v${version}/${name}`,
+            size,
+            digest: 'sha256:' + sha256
+        });
+        return { abi, name, size, sha256, signerSha256: 'c'.repeat(64) };
+    });
+    return { data, releaseMetadata };
+}
+
 async function presentUpdate(options = {}) {
     const version = options.version || '1.3.0';
     const versionCode = options.versionCode || 8;
@@ -166,6 +184,42 @@ test('metadados validam versão, tamanho e checksum do APK', function () {
     const wrongHash = metadata();
     wrongHash.apk.sha256 = 'b'.repeat(64);
     assert.throws(() => update.validateReleaseMetadata(wrongHash, data, '1.3.0', data.assets[0]), /Checksum divergente/);
+});
+
+test('seleção prefere o APK específico para a ABI principal do aparelho', async function () {
+    const { data, releaseMetadata } = releaseWithAbiApks();
+    sandbox.SPXAndroid = {
+        getSupportedAbis: () => 'arm64-v8a,armeabi-v7a',
+        fetchReleaseMetadata: () => JSON.stringify(releaseMetadata)
+    };
+    const candidate = await update.resolveCandidate(data);
+    assert.equal(candidate.abi, 'arm64-v8a');
+    assert.equal(candidate.asset.name, 'SPX-Route-OS-v1.3.0-arm64-v8a.apk');
+    assert.equal(candidate.size, 1024);
+    assert.equal(candidate.sha256, 'd'.repeat(64));
+});
+
+test('seleção usa o APK universal quando nenhuma ABI publicada é compatível', async function () {
+    const { data, releaseMetadata } = releaseWithAbiApks();
+    sandbox.SPXAndroid = {
+        getSupportedAbis: () => 'x86_64,x86',
+        fetchReleaseMetadata: () => JSON.stringify(releaseMetadata)
+    };
+    const candidate = await update.resolveCandidate(data);
+    assert.equal(candidate.abi, 'universal');
+    assert.equal(candidate.asset.name, 'SPX-Route-OS-v1.3.0.apk');
+    assert.equal(candidate.size, 2048);
+});
+
+test('APKs por ABI exigem o mesmo certificado do APK universal', function () {
+    const { data, releaseMetadata } = releaseWithAbiApks();
+    releaseMetadata.apks[0].signerSha256 = 'f'.repeat(64);
+    assert.throws(() => update.validateReleaseMetadata(releaseMetadata, data, '1.3.0', data.assets[0]), /certificado/);
+});
+
+test('ABIs informadas pela ponte são normalizadas e filtradas', function () {
+    sandbox.SPXAndroid = { getSupportedAbis: () => ' ARM64-V8A , x86 , invalida ' };
+    assert.deepEqual(Array.from(update.getSupportedAbis()), ['arm64-v8a', 'x86']);
 });
 
 test('resolução lê metadados e rejeita release em rascunho', async function () {

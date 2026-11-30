@@ -20,6 +20,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.speech.RecognizerIntent;
+import android.text.TextUtils;
 import android.util.Base64;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
@@ -204,6 +205,10 @@ public class MainActivity extends Activity {
 
             @JavascriptInterface public String getUpdateChannel() {
                 return BuildConfig.SELF_UPDATE_ENABLED ? "github" : "play";
+            }
+
+            @JavascriptInterface public String getSupportedAbis() {
+                return TextUtils.join(",", Build.SUPPORTED_ABIS);
             }
 
             @JavascriptInterface public void openPlayStore() {

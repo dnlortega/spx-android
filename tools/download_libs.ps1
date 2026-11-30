@@ -1,4 +1,4 @@
-$dest = "C:\Users\Jacqueline\.gemini\antigravity\scratch\spx-android\app\src\main\assets\libs"
+$dest = Join-Path $PSScriptRoot "..\app\src\main\assets\libs"
 
 $files = @(
     @{ url = "https://unpkg.com/leaflet@1.9.4/dist/leaflet.css";      out = "leaflet.css" },

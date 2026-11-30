@@ -43,7 +43,7 @@ Cada variante usa sua própria configuração de assinatura. O APK GitHub contin
 ### Instalar o APK
 
 1. Abra as Releases oficiais em `https://github.com/dnlortega/spx-android/releases`.
-2. Baixe o APK versionado, por exemplo `SPX-Route-OS-v1.3.8.apk`. O arquivo `SPX-Route-OS.apk` é uma cópia do mesmo build.
+2. Baixe o APK compatível com o aparelho: `arm64-v8a` para a maioria dos celulares de 64 bits, `armeabi-v7a` para ARM de 32 bits, `x86`/`x86_64` para emuladores ou use o universal `SPX-Route-OS-v1.3.9.apk` se houver dúvida. O arquivo `SPX-Route-OS.apk` é uma cópia do build universal.
 3. Toque no arquivo baixado. Se o Android bloquear, autorize o navegador ou gerenciador de arquivos em **Configurações > Aplicativos > Acesso especial > Instalar apps desconhecidos**.
 4. Instale e abra o SPX Route OS. Conceda localização e notificações quando solicitado.
 5. Cadastre o ponto de partida manualmente ou use **Meu GPS**. A Central da Shopee não é mais uma origem automática.
@@ -55,6 +55,7 @@ Prefira sempre APKs assinados pela mesma chave de lançamento. Um APK com assina
 O fluxo abaixo se aplica somente ao APK instalado pelas Releases do GitHub. A versão instalada pela Google Play usa a atualização da própria loja.
 
 - O aplicativo consulta as Releases recentes de `dnlortega/spx-android`, inclusive pré-releases, e oferece a versão mais nova publicada.
+- Os metadados listam os APKs por ABI; o aplicativo escolhe a ABI principal informada pelo Android e usa o APK universal como fallback.
 - A versão e o `versionCode` exibidos vêm diretamente do Android; não dependem de um número fixo na interface.
 - Os metadados incluem o SHA-256 do APK e do certificado de assinatura. Se o certificado não for informado, a atualização continua bloqueada por segurança.
 - No Android, uma ponte nativa lê o arquivo de metadados da Release oficial sem depender de CORS; o endereço continua validado no JavaScript e no Java.
@@ -90,6 +91,14 @@ Toque no botão de verificação de atualizações e escolha **Atualizar pelo Go
 | Instalou, mas a interface continuou antiga | Toque em **Reiniciar agora** no modal; o processo aberto ainda estava com os arquivos antigos. |
 | Erro de assinatura do APK | O build não usa o mesmo keystore da versão instalada; use a reinstalação guiada ou reinstale manualmente somente após exportar os dados. |
 | Interface antiga ou travando no Android 7+ | Atualize o Android System WebView e teste novamente no aparelho. |
+
+## Novidades da versão 1.3.9
+
+- APKs específicos por ABI para reduzir o download sem perder compatibilidade.
+- APK universal mantido como fallback do atualizador e opção de instalação manual.
+- R8 e redução de recursos ativados nas builds de release.
+- Fontes web carregadas sem bloquear a abertura da interface.
+- Arquivo de desenvolvimento retirado dos assets empacotados.
 
 ## Novidades da versão 1.3.8
 
@@ -288,7 +297,7 @@ Localização deve incluir `lat`, `lng`, `accuracyMeters` e `recordedAt`. Reatri
 1. Envie o projeto ao repositório GitHub.
 2. O workflow `.github/workflows/build-apk.yml` executa os testes JavaScript e compila com Java 17, Android SDK 36 e Gradle 8.11.1.
 3. A execução salva o artefato `SPX-Route-OS-APK` por 30 dias.
-4. No branch `main` ou em tags `v*`, são publicados o APK genérico, o APK versionado e `release-metadata.json` no Release correspondente. Sem assinatura estável, a publicação é marcada como pré-release de teste; o atualizador oferece instalação normal ou reinstalação guiada conforme o certificado.
+4. No branch `main` ou em tags `v*`, são publicados o APK genérico universal, o APK versionado universal, os APKs por ABI, `release-metadata.json` e o arquivo de mapeamento R8 no Release correspondente. Sem assinatura estável, a publicação é marcada como pré-release de teste; o atualizador oferece instalação normal ou reinstalação guiada conforme o certificado.
 
 ### Assinatura estável para atualizar sem desinstalar
 
@@ -310,9 +319,9 @@ O aplicativo aceita apenas Releases de `dnlortega/spx-android`. Com certificado 
 1. Abra a pasta `spx-android` no Android Studio.
 2. Use JDK 17 e instale Android SDK Platform 36 e Build Tools 36.0.0.
 3. Sincronize o Gradle e execute **Build > Build Bundle(s) / APK(s) > Build APK(s)** para a variante `githubDebug`.
-4. O APK de depuração ficará em `app/build/outputs/apk/github/debug/app-github-debug.apk`.
+4. O APK universal de depuração ficará em `app/build/outputs/apk/github/debug/app-github-universal-debug.apk`; os APKs por ABI ficam no mesmo diretório.
 
-Para compilar uma versão `release` assinada localmente, configure as variáveis de ambiente `SPX_KEYSTORE_FILE`, `SPX_KEYSTORE_PASSWORD`, `SPX_KEY_ALIAS` e `SPX_KEY_PASSWORD` e execute `gradle assembleGithubRelease`. Sem as quatro variáveis, o build de release usa a chave de depuração e serve apenas para teste. O APK ficará em `app/build/outputs/apk/github/release/app-github-release.apk`.
+Para compilar uma versão `release` assinada localmente, configure as variáveis de ambiente `SPX_KEYSTORE_FILE`, `SPX_KEYSTORE_PASSWORD`, `SPX_KEY_ALIAS` e `SPX_KEY_PASSWORD` e execute `gradle assembleGithubRelease`. Sem as quatro variáveis, o build de release usa a chave de depuração e serve apenas para teste. O APK universal ficará em `app/build/outputs/apk/github/release/app-github-universal-release.apk`; os APKs por ABI ficam no mesmo diretório.
 
 ## Publicar na Google Play com AAB
 

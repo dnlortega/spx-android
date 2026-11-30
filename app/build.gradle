@@ -9,8 +9,8 @@ android {
         applicationId 'io.github.dnlortega.spxandroid'
         minSdk 24
         targetSdk 36
-        versionCode 16
-        versionName '1.3.8'
+        versionCode 17
+        versionName '1.3.9'
     }
 
     buildFeatures {
@@ -64,9 +64,20 @@ android {
         }
     }
 
+    splits {
+        abi {
+            enable true
+            reset()
+            include 'armeabi-v7a', 'arm64-v8a', 'x86', 'x86_64'
+            universalApk true
+        }
+    }
+
     buildTypes {
         release {
-            minifyEnabled false
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
         debug {
             signingConfig signingConfigs.debug
